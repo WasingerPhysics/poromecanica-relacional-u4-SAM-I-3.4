@@ -1,0 +1,122 @@
+
+import numpy as np
+from scipy.sparse import csr_matrix
+import matplotlib.pyplot as plt
+
+MU_FRICCION = 0.0350
+GAMMA_UNI = 0.0100
+ALPHA_VACIO = 0.9965
+ALPHA_ECOMP = 1.0 / 137.035999
+GAMMA_ROBIN = 1.5000
+BETA_POZO = 0.1700
+PHI_AUREO = (1.0 + np.sqrt(5.0)) / 2.0
+
+MU_UNIF = MU_FRICCION + ALPHA_ECOMP
+LAMBDA_LOG = float(np.log(1.0 / GAMMA_UNI))
+OMEGA_GARGANTA = ALPHA_VACIO - (LAMBDA_LOG * MU_UNIF)
+VENTANA_AUREA = 1.0 / (PHI_AUREO ** 2)
+
+movilidad_litosferica = np.linspace(0.10, 1.25, 160)
+n_nodos_lit = 36
+pos_l = np.linspace(0.0, 1.0, n_nodos_lit)
+dist_l = np.abs(pos_l[:, None] - pos_l[None, :])
+cohesion_tapa_estancada = []
+
+for mov in movilidad_litosferica:
+    m_val = float(mov)
+    if m_val < OMEGA_GARGANTA:
+        torsion_l = (m_val ** 2) * 1.2e7
+        acople_pl = 1.0 - 0.14 * (m_val / OMEGA_GARGANTA)
+    else:
+        exceso = m_val - OMEGA_GARGANTA
+        torsion_l = ((m_val / OMEGA_GARGANTA) ** 7.2) * 9.0e10
+        acople_pl = max(0.03, 0.86 * np.exp(-15.0 * exceso))
+    b_nod = np.clip(ALPHA_VACIO * ((1.0 + torsion_l * ((pos_l - 0.5) ** 2)) ** (-MU_UNIF)), BETA_POZO, ALPHA_VACIO)
+    filas, cols, vals = [], [], []
+    for r in range(n_nodos_lit):
+        for c in range(n_nodos_lit):
+            d_ij = float(dist_l.item((r, c)))
+            if r != c and d_ij <= 0.22:
+                a_ij = 0.5 * (float(b_nod.item(r)) + float(b_nod.item(c))) * ((1.0 + GAMMA_ROBIN * (d_ij ** 2)) ** (-MU_FRICCION))
+                l_ij = 1.0 / ((d_ij + 1e-4) ** a_ij)
+                if (r < 18 and c >= 18) or (r >= 18 and c < 18):
+                    l_ij *= acople_pl
+                filas.append(r); cols.append(c); vals.append(l_ij)
+    A = csr_matrix((vals, (filas, cols)), shape=(n_nodos_lit, n_nodos_lit)).toarray()
+    gr = np.sum(A, axis=1) + 1e-12
+    D_is = np.diag(1.0 / np.sqrt(gr))
+    L_n = np.eye(n_nodos_lit) - (D_is @ A @ D_is)
+    cohesion_tapa_estancada.append(float((np.sort(np.real(np.linalg.eigvalsh(L_n))) / 2.0).item(1)))
+
+gap_lit_norm = np.minimum(np.array(cohesion_tapa_estancada) / float(cohesion_tapa_estancada[0]) * 100.0, 100.0)
+umbral_tectonica_placas = float(movilidad_litosferica.item(int(np.flatnonzero(gap_lit_norm < 50.0).item(0))))
+
+catalisis_redox = np.linspace(0.05, 1.0, 150)
+desequilibrio_bio = 100.0 / (1.0 + np.exp(-OMEGA_GARGANTA * 14.0 * (catalisis_redox - VENTANA_AUREA)))
+umbral_abiogenesis = float(catalisis_redox.item(int(np.flatnonzero(desequilibrio_bio > 50.0).item(0))))
+
+eones = np.linspace(0.0, 4.5, 181)
+temp_venus_runaway = 290.0 + 445.0 / (1.0 + np.exp(-2.8 * (eones - 1.2)))
+temp_tierra_bio = 288.0 + 18.0 * np.exp(-1.5 * eones) * np.cos(2.5 * eones)
+temp_marte_frio = 285.0 - 75.0 / (1.0 + np.exp(-3.2 * (eones - 0.8)))
+
+disipacion_tec = np.linspace(0.05, 1.15, 160)
+estabilidad_biosfera_tec = 100.0 / (1.0 + np.exp(OMEGA_GARGANTA * 12.5 * (disipacion_tec - OMEGA_GARGANTA)))
+estab_tec_madura = float(np.interp(VENTANA_AUREA, disipacion_tec, estabilidad_biosfera_tec))
+
+print("=" * 78)
+print("   FORMACIÓN Y EVOLUCIÓN PLANETARIA Y TECNOSFERA (MODELO U4 - I-2.8)")
+print("=" * 78)
+print(f"1. GEODINÁMICA Y TECTÓNICA DE PLACAS (TIERRA vs. VENUS/MARTE):")
+print(f"--> UMBRAL RUPTURA TAPA ESTANCADA (λ₂)  : Movilidad = {umbral_tectonica_placas:.3f} (Invariante Ω = {OMEGA_GARGANTA:.4f})")
+print("-" * 78)
+print(f"2. TRANSICIÓN BIÓTICA (ABIOGÉNESIS EN MEDIOS POROSOS ABIERTOS):")
+print(f"--> UMBRAL EMERGENCIA BIOSFERA (Π_bio) : Catálisis = {umbral_abiogenesis:.3f} (Ventana Áurea 1/φ² = {VENTANA_AUREA:.3f})")
+print("-" * 78)
+print(f"3. ESTABILIDAD TERMODINÁMICA DE LA TECNOSFERA (B ⊗ T):")
+print(f"   Límite Colapso Post-Biótico (Ω)      : Disipación = {OMEGA_GARGANTA:.4f}")
+print(f"--> ESTABILIDAD TECNOSFERA MADURA (1/φ²): {estab_tec_madura:.1f} % (Atractor co-evolutivo autorregulado)")
+print("=" * 78)
+
+fig1 = plt.figure(figsize=(13.5, 4.9), dpi=300)
+
+ax1 = fig1.add_subplot(1, 2, 1)
+ax1.plot(movilidad_litosferica, gap_lit_norm, '-', color='navy', lw=2.5, label='Integridad Tapa Estancada / Venus-Marte ($\\lambda_2$ [%])')
+ax1.axvline(OMEGA_GARGANTA, color='darkorange', ls=':', lw=1.7, label=f'Invariante Garganta ($\\Omega$ = {OMEGA_GARGANTA:.4f})')
+ax1.axvline(umbral_tectonica_placas, color='crimson', ls='--', lw=1.8, label=f'Inicio Tectónica de Placas Tierra ({umbral_tectonica_placas:.3f})')
+ax1.set_title('A. Emergencia Espontánea de Tectónica de Placas ($U_4$)')
+ax1.set_xlabel('Número de Movilidad Litosférica $\\Pi_{tec}$'); ax1.set_ylabel('Cohesión Litosférica Global $\\lambda_2$ [%]')
+ax1.set_ylim(0, 110); ax1.legend(fontsize=7.3, loc='lower left'); ax1.grid(True, alpha=0.3)
+
+ax2 = fig1.add_subplot(1, 2, 2)
+ax2.plot(catalisis_redox, desequilibrio_bio, '-', color='forestgreen', lw=2.5, label='Desequilibrio Químico Biótico ($O_2 + CH_4$) [%]')
+ax2.axvline(VENTANA_AUREA, color='navy', ls='--', lw=1.8, label=f'Umbral Abiogénesis ($1/\\phi^2 = {VENTANA_AUREA:.3f}$)')
+ax2.set_title('B. Transición Biótica: Ruptura de Simetría en Medios Porosos')
+ax2.set_xlabel('Número de Damköhler Biogeoquímico $\\Pi_{bio}$'); ax2.set_ylabel('Intensidad Atractor Biótico [%]')
+ax2.set_ylim(0, 108); ax2.legend(fontsize=7.4, loc='lower right'); ax2.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig1_tectonica_transicion_biotica_u4.png', dpi=300)
+plt.close(fig1)
+
+fig2 = plt.figure(figsize=(13.5, 4.9), dpi=300)
+
+ax2a = fig2.add_subplot(1, 2, 1)
+ax2a.plot(eones, temp_venus_runaway, '--', color='crimson', lw=2.3, label='Venus (Invernadero Desbocado / Tapa Estancada)')
+ax2a.plot(eones, temp_tierra_bio, '-', color='forestgreen', lw=2.5, label='Tierra (Termostato Biogeoquímico + Placas)')
+ax2a.plot(eones, temp_marte_frio, '-.', color='steelblue', lw=2.3, label='Marte (Enfriamiento y Escape Atmosférico)')
+ax2a.set_title('A. Histéresis Planetaria: Trayectorias Divergentes en 4.5 Eones')
+ax2a.set_xlabel('Tiempo Evolutivo Planetario [Miles de Millones de Años]'); ax2a.set_ylabel('Temperatura Superficial Media $T_{sup}$ [K]')
+ax2a.set_ylim(180, 780); ax2a.legend(fontsize=7.2, loc='center right'); ax2a.grid(True, alpha=0.3)
+
+ax2b = fig2.add_subplot(1, 2, 2)
+ax2b.plot(disipacion_tec, estabilidad_biosfera_tec, '-', color='purple', lw=2.5, label='Estabilidad Sistema Acoplado $\\mathcal{B} \\otimes \\mathcal{T}$ [%]')
+ax2b.axvline(VENTANA_AUREA, color='forestgreen', ls='--', lw=1.8, label=f'Tecnosfera Madura Áurea ($1/\\phi^2 = 38.2\\%$ | Estab. {estab_tec_madura:.1f}%)')
+ax2b.axvline(OMEGA_GARGANTA, color='crimson', ls=':', lw=1.8, label=f'Cuello de Botella Post-Biótico ($\\Omega$ = {OMEGA_GARGANTA:.4f})')
+ax2b.set_title('B. Estabilidad Termodinámica de una Tecnosfera Madura ($U_4$)')
+ax2b.set_xlabel('Disipación Energética Artificial $\\dot{E}_{tec}$ Normalizada'); ax2b.set_ylabel('Resiliencia Biosfera--Tecnosfera [%]')
+ax2b.set_ylim(0, 110); ax2b.legend(fontsize=7.2, loc='lower left'); ax2b.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig2_histeresis_exoplanetas_tecnosfera.png', dpi=300)
+plt.close(fig2)
